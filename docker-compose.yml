@@ -1,0 +1,12 @@
+# Start with:  docker compose up
+# Then open:   http://localhost:8080
+# Put your keys in a file named .env next to this one (see .env.example).
+services:
+  tailguard:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"   # only reachable from this computer
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped

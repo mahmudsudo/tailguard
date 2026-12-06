@@ -1,0 +1,32 @@
+[package]
+name = "tailguard"
+version = "0.1.0"
+edition = "2021"
+description = "Pre-trade safety check for long-tail Solana tokens, built for AI agents and bots"
+license = "MIT"
+keywords = ["solana", "coingecko", "token-safety", "ai-agents"]
+categories = ["command-line-utilities", "finance"]
+
+[dependencies]
+anyhow = "1"
+axum = "0.7"
+bs58 = "0.5"
+curve25519-dalek = "4"
+futures = "0.3"
+dotenvy = "0.15"
+async-trait = "0.1"
+rate_rs = { git = "https://github.com/mahmudsudo/rate_rs", rev = "c1a8a478a65131aa651434d6238d5c8503a92e1f" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tailguard</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --text: #14171f; --muted: #5b6475; --line: #e3e6ec;
+    --accent: #3b5bdb;
+    --go: #0f8a4f; --go-bg: #e6f6ee;
+    --caution: #a15c00; --caution-bg: #fff3dc;
+    --nogo: #c4281c; --nogo-bg: #fde8e6;
+    --shadow: 0 1px 2px rgba(20,23,31,.06), 0 4px 16px rgba(20,23,31,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218; --surface: #181c25; --text: #eef0f4; --muted: #9aa3b5; --line: #2a303d;
+      --accent: #7c93ff;
+      --go: #4cd48a; --go-bg: #12301f;
+      --caution: #f0b24a; --caution-bg: #35290f;
+      --nogo: #ff7b70; --nogo-bg: #3a1714;
+      --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
+  header h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  .notices { margin-top: 20px; display: grid; gap: 8px; }
+  .notice {
+    display: flex; gap: 12px; justify-content: space-between; align-items: flex-start;
+    background: var(--caution-bg); color: var(--text); border: 1px solid var(--line);
+    border-left: 4px solid var(--caution); border-radius: 8px; padding: 10px 12px; font-size: 14px;
+  }
+  .notice.demo { background: var(--surface); border-left-color: var(--accent); }
+  .notice button { background: none; border: 0; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
+  code { background: var(--line); padding: 1px 6px; border-radius: 4px; font-size: .9em; }
+
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 20px; margin-top: 20px; }
+  .tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+  .tabs button { border: 0; background: none; color: var(--muted); padding: 6px 16px; border-radius: 8px; font: inherit; cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-weight: 600; }
+  form { display: flex; gap: 8px; margin-top: 14px; }
+  input[type=text] {
+    flex: 1; min-width: 0; font: inherit; padding: 12px 14px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--bg); color: var(--text);
+  }
+  input[type=text]:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .go-btn { font: inherit; font-weight: 600; background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 0 22px; cursor: pointer; }
+  .go-btn:disabled { opacity: .6; cursor: progress; }
+  .examples { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; color: var(--muted); }
+  .chip { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  .chip:hover { border-color: var(--accent); }
+
+  #result { margin-top: 20px; }
+  .error { background: var(--nogo-bg); color: var(--text); border: 1px solid var(--line); border-left: 4px solid var(--nogo); border-radius: 10px; padding: 14px 16px; }
+  .loading { display: flex; align-items: center; gap: 10px; color: var(--muted); padding: 24px 4px; }
+  .spinner { width: 18px; height: 18px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+  .verdict { border-radius: 14px; padding: 20px; border: 1px solid var(--line); display: grid; gap: 12px; }
+  .verdict.go { background: var(--go-bg); } .verdict.caution { background: var(--caution-bg); } .verdict.no_go { background: var(--nogo-bg); }
+  .vrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .vlabel { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; }
+  .go .vlabel { color: var(--go); } .caution .vlabel { color: var(--caution); } .no_go .vlabel { color: var(--nogo); }
+  .score { font-size: 14px; color: var(--muted); text-align: right; }
+  .score b { font-size: 22px; color: var(--text); }
+  .headline { margin: 0; font-size: 17px; }
+  .meter { height: 8px; background: rgba(127,127,127,.25); border-radius: 99px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; border-radius: 99px; background: currentColor; }
+  .go .meter { color: var(--go); } .caution .meter { color: var(--caution); } .no_go .meter { color: var(--nogo); }
+  .mint { font-size: 13px; color: var(--muted); word-break: break-all; }
+
+  h2 { font-size: 15px; margin: 24px 0 8px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .reasons { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .reasons li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+  .pen { grid-row: span 2; align-self: start; font-weight: 700; font-size: 13px; background: var(--nogo-bg); color: var(--nogo); border-radius: 6px; padding: 2px 8px; }
+  .pen.small { background: var(--caution-bg); color: var(--caution); }
+  .reasons .msg { font-weight: 600; }
+  .reasons .help { color: var(--muted); font-size: 14px; }
+  .clean { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; color: var(--muted); }
+
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 15px; }
+  td, th { padding: 9px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { color: var(--muted); width: 55%; }
+  .unknown { color: var(--muted); font-style: italic; }
+  .table-wrap { overflow-x: auto; border-radius: 10px; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .card .k { font-size: 13px; color: var(--muted); } .card .v { font-size: 22px; font-weight: 700; }
+  .card.risk .v { color: var(--nogo); }
+  .pill { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
+  .pill.go { background: var(--go-bg); color: var(--go); } .pill.caution { background: var(--caution-bg); color: var(--caution); } .pill.no_go { background: var(--nogo-bg); color: var(--nogo); } .pill.none { background: var(--line); color: var(--muted); }
+  a.mintlink { color: var(--accent); text-decoration: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  a.mintlink:hover { text-decoration: underline; }
+  .note { font-size: 14px; color: var(--muted); margin-top: 10px; }
+  footer { margin-top: 40px; font-size: 13px; color: var(--muted); }
+  .sr { position: absolute; left: -9999px; }
+  @media (max-width: 520px) {
+    form { flex-direction: column; } .go-btn { padding: 12px; }
+    .vlabel { font-size: 26px; } td:first-child { width: 50%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Tailguard</h1>
+    <p>Check a Solana token or wallet before you trade.</p>
+  </header>
+
+  <div class="notices" id="notices"></div>
+
+  <section class="panel" aria-label="Check">
+    <div class="tabs" role="tablist" aria-label="What to check">
+      <button role="tab" id="tab-token" aria-selected="true" data-mode="token">Token</button>
+      <button role="tab" id="tab-wallet" aria-selected="false" data-mode="wallet">Wallet</button>
+    </div>
+    <form id="form">
+      <label class="sr" for="addr" id="addr-label">Token address</label>
+      <input type="text" id="addr" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a token address">
+      <button class="go-btn" id="go" type="submit">Check</button>
+    </form>
+    <div class="examples" id="examples"></div>
+    <div id="result" role="region" aria-live="polite"></div>
+  </section>
+
+  <footer>
+    Tailguard uses public market and on-chain data and simple rules. It can miss scams and can flag honest projects. It is not financial advice.
+  </footer>
+</main>
+
+<script>
+(function () {
+  var $ = function (s) { return document.querySelector(s); };
+  var mode = 'token';
+  var info = { demo: false };
+  var examples = { token: [], wallet: [] };
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function fmtUsd(n) {
+    if (n === null || n === undefined) return null;
+    var abs = Math.abs(n);
+    if (abs >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+    if (abs >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+    if (abs >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+    return '$' + n.toFixed(2);
+  }
+  function fmtPct(n, signed) {
+    if (n === null || n === undefined) return null;
+    return (signed && n > 0 ? '+' : '') + n.toFixed(1) + '%';
+  }
+  function fmtAge(d) {
+    if (d === null || d === undefined) return null;
+    if (d < 60) return d + (d === 1 ? ' day' : ' days');
+    if (d < 730) return Math.round(d / 30) + ' months';
+    return (d / 365).toFixed(1) + ' years';
+  }
+  function fmtBool(b, yes, no) { return b === null || b === undefined ? null : (b ? yes : no); }
+  function shortMint(m) { return m.length > 14 ? m.slice(0, 7) + '…' + m.slice(-4) : m; }
+  function labelFor(v) { return { go: 'GO', caution: 'CAUTION', no_go: 'NO-GO' }[v] || v; }
+
+  function setMode(m) {
+    mode = m;
+    document.querySelectorAll('.tabs button').forEach(function (b) {
+      b.setAttribute('aria-selected', b.dataset.mode === m ? 'true' : 'false');
+    });
+    $('#addr').placeholder = m === 'token' ? 'Paste a token address' : 'Paste a wallet address';
+    $('#addr-label').textContent = m === 'token' ? 'Token address' : 'Wallet address';
+    renderExamples();
+  }
+
+  function renderExamples() {
+    var box = $('#examples');
+    box.textContent = '';
+    var list = examples[mode];
+    if (!list.length) return;
+    box.appendChild(el('span', '', 'Try an example:'));
+    list.forEach(function (ex) {
+      var b = el('button', 'chip', ex.label);
+      b.type = 'button';
+      b.addEventListener('click', function () { $('#addr').value = ex.value; run(); });
+      box.appendChild(b);
+    });
+  }
+
+  function addNotice(text, cls, html) {
+    var n = el('div', 'notice' + (cls ? ' ' + cls : ''));
+    var span = el('span');
+    if (html) {
+      html.forEach(function (part) {
+        span.appendChild(part.code ? el('code', '', part.code) : document.createTextNode(part.text));
+      });
+    } else { span.textContent = text; }
+    var x = el('button', '', '×');
+    x.type = 'button'; x.setAttribute('aria-label', 'Dismiss');
+    x.addEventListener('click', function () { n.remove(); });
+    n.appendChild(span); n.appendChild(x);
+    $('#notices').appendChild(n);
+  }
+
+  function setLoading() {
+    var r = $('#result');
+    r.textContent = '';
+    var l = el('div', 'loading');
+    l.appendChild(el('div', 'spinner'));
+    l.appendChild(el('span', '', 'Checking… this can take up to 20 seconds.'));
+    r.appendChild(l);
+  }
+
+  function showError(msg, ours) {
+    var r = $('#result');
+    r.textContent = '';
+    var friendly = msg;
+    if (ours) {
+      friendly = msg;
+    } else if (/does not look like/i.test(msg)) {
+      friendly = "That doesn't look like a Solana address. It should be 32 to 44 letters and numbers.";
+    } else if (/429|rate/i.test(msg)) {
+      friendly = 'The data provider is busy (rate limit). Wait a moment and try again, or add your own keys with "tailguard init".';
+    }
+    var e = el('div', 'error');
+    e.appendChild(el('strong', '', ours ? 'Slow down a little. ' : 'Could not check that. '));
+    e.appendChild(document.createTextNode(friendly));
+    r.appendChild(e);
+  }
+
+  function row(tbody, label, value) {
+    var tr = el('tr');
+    tr.appendChild(el('td', '', label));
+    var td = el('td');
+    if (value === null || value === undefined) { td.className = 'unknown'; td.textContent = 'Unknown'; }
+    else td.textContent = value;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  function renderToken(d) {
+    var r = $('#result');
+    r.textContent = '';
+    var v = el('div', 'verdict ' + d.verdict);
+    var top = el('div', 'vrow');
+    top.appendChild(el('div', 'vlabel', labelFor(d.verdict)));
+    var sc = el('div', 'score');
+    sc.appendChild(el('b', '', String(d.score)));
+    sc.appendChild(document.createTextNode(' / 100 safety score'));
+    top.appendChild(sc);
+    v.appendChild(top);
+    v.appendChild(el('p', 'headline', d.headline));
+    var meter = el('div', 'meter'); meter.setAttribute('role', 'img'); meter.setAttribute('aria-label', 'Score ' + d.score + ' out of 100');
+    var bar = el('i'); bar.style.width = Math.max(2, d.score) + '%'; meter.appendChild(bar);
+    v.appendChild(meter);
+    v.appendChild(el('div', 'mint', d.mint));
+    r.appendChild(v);
+
+    r.appendChild(el('h2', '', 'Why'));
+    if (!d.reasons.length) {
+      r.appendChild(el('div', 'clean', 'We found nothing to flag.'));
+    } else {
+      var ul = el('ul', 'reasons');
+      d.reasons.forEach(function (x) {
+        var li = el('li');
+        li.appendChild(el('span', 'pen' + (x.penalty < 15 ? ' small' : ''), '−' + x.penalty));
+        var msg = x.message.charAt(0).toUpperCase() + x.message.slice(1);
+        li.appendChild(el('span', 'msg', msg));
+        li.appendChild(el('span', 'help', x.help));
+        ul.appendChild(li);
+      });
+      r.appendChild(ul);
+    }
+
+    var s = d.signals;
+    r.appendChild(el('h2', '', 'The numbers'));
+    var wrap = el('div', 'table-wrap');
+    var t = el('table'); var tb = el('tbody'); t.appendChild(tb); wrap.appendChild(t);
+    row(tb, 'Market cap', fmtUsd(s.market_cap_usd));
+    row(tb, '24h trading volume', fmtUsd(s.volume_24h_usd));
+    row(tb, 'Money in trading pools', fmtUsd(s.pool_liquidity_usd));
+    row(tb, 'Trading pools found', s.pool_count === null ? null : String(s.pool_count));
+    row(tb, 'Places it trades', s.venues === null ? null : String(s.venues));
+    row(tb, 'Age', fmtAge(s.age_days));
+    row(tb, 'Price change (24h)', fmtPct(s.change_24h_pct, true));
+    row(tb, 'Top 10 wallets own', fmtPct(s.top10_holder_pct));
+    row(tb, 'Creator can make more tokens', fmtBool(s.mint_authority_active, 'Yes', 'No'));
+    row(tb, 'Creator can freeze accounts', fmtBool(s.freeze_authority_active, 'Yes', 'No'));
+    r.appendChild(wrap);
+    if (s.excluded_supply_pct !== null && s.excluded_supply_pct !== undefined) {
+      r.appendChild(el('p', 'note', fmtPct(s.excluded_supply_pct) + ' of the supply sits in trading pools or burn addresses, which we don’t count as “owned” by anyone.'));
+    }
+  }
+
+  function renderWallet(d) {
+    var r = $('#result');
+    r.textContent = '';
+    var cards = el('div', 'cards');
+    function card(k, v, cls) {
+      var c = el('div', 'card' + (cls ? ' ' + cls : ''));
+      c.appendChild(el('div', 'k', k)); c.appendChild(el('div', 'v', v)); cards.appendChild(c);
+    }
+    card('Value we could price', fmtUsd(d.total_priced_usd) || '$0.00');
+    card('In CAUTION or NO-GO', d.risky_pct.toFixed(1) + '%', d.risky_pct >= 25 ? 'risk' : '');
+    card('In NO-GO', d.no_go_pct.toFixed(1) + '%', d.no_go_pct > 0 ? 'risk' : '');
+    r.appendChild(cards);
+
+    if (d.unpriced_tokens > 0) {
+      r.appendChild(el('p', 'note', d.unpriced_tokens + ' token' + (d.unpriced_tokens === 1 ? '' : 's') +
+        ' could not be priced, so they are not in the percentages. Unpriced tokens are often the riskiest, so check them one by one.'));
+    }
+    if (d.unchecked_tokens > 0) {
+      r.appendChild(el('p', 'note', d.unchecked_tokens + ' smaller priced token(s) were not checked.'));
+    }
+
+    r.appendChild(el('h2', '', 'Holdings'));
+    if (!d.holdings.length) { r.appendChild(el('div', 'clean', 'No tokens found in this wallet.')); return; }
+    var wrap = el('div', 'table-wrap');
+    var t = el('table'); var tb = el('tbody'); t.appendChild(tb); wrap.appendChild(t);
+    d.holdings.forEach(function (h) {
+      var tr = el('tr');
+      var td1 = el('td'); td1.style.width = 'auto';
+      var a = el('a', 'mintlink', shortMint(h.mint));
+      a.href = '#token=' + encodeURIComponent(h.mint); a.title = 'Check this token';
+      td1.appendChild(a); tr.appendChild(td1);
+      var td2 = el('td');
+      if (h.value_usd === null) { td2.className = 'unknown'; td2.textContent = 'unpriced'; } else td2.textContent = fmtUsd(h.value_usd);
+      tr.appendChild(td2);
+      var td3 = el('td');
+      var p = el('span', 'pill ' + (h.verdict || 'none'), h.verdict ? labelFor(h.verdict) : '—');
+      td3.appendChild(p); tr.appendChild(td3);
+      tb.appendChild(tr);
+    });
+    r.appendChild(wrap);
+  }
+
+  var busy = false;
+  function run() {
+    var value = $('#addr').value.trim();
+    if (!value || busy) return;
+    busy = true;
+    $('#go').disabled = true;
+    setLoading();
+    var path = (mode === 'token' ? '/check/' : '/wallet/') + encodeURIComponent(value);
+    try { history.replaceState(null, '', '#' + mode + '=' + encodeURIComponent(value)); } catch (e) {}
+    fetch(path).then(function (resp) {
+      return resp.json().then(function (data) { return { ok: resp.ok, status: resp.status, data: data }; });
+    }).then(function (res) {
+      if (res.status === 429) showError(res.data.error || 'Too many requests. Please wait a moment and try again.', true);
+      else if (res.data && res.data.error) showError(res.data.error);
+      else if (mode === 'token') renderToken(res.data); else renderWallet(res.data);
+    }).catch(function () {
+      showError('Could not reach the Tailguard server. Is it still running?');
+    }).then(function () { busy = false; $('#go').disabled = false; });
+  }
+
+  function fromHash() {
+    var m = /^#(token|wallet)=(.+)$/.exec(location.hash);
+    if (!m) return;
+    setMode(m[1]);
+    $('#addr').value = decodeURIComponent(m[2]);
+    run();
+  }
+
+  document.querySelectorAll('.tabs button').forEach(function (b) {
+    b.addEventListener('click', function () { setMode(b.dataset.mode); $('#result').textContent = ''; });
+  });
+  $('#form').addEventListener('submit', function (e) { e.preventDefault(); run(); });
+  window.addEventListener('hashchange', fromHash);
+
+  fetch('/info').then(function (r) { return r.json(); }).then(function (i) {
+    info = i;
+    if (i.demo) {
+      addNotice('Demo mode: you are looking at invented example data, not real tokens.', 'demo');
+      examples.token = [
+        { label: 'Healthy token', value: 'DemoSafeTokenExample11111111111111111111111' },
+        { label: 'Borderline token', value: 'DemoCautionTokenExample11111111111111111111' },
+        { label: 'Risky token', value: 'DemoRiskyTokenExample111111111111111111111' }
+      ];
+      examples.wallet = [{ label: 'Example wallet', value: 'DemoWalletExample11111111111111111111111111' }];
+    } else {
+      examples.token = [
+        { label: 'USDC (stablecoin)', value: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+        { label: 'Wrapped SOL', value: 'So11111111111111111111111111111111111111112' }
+      ];
+      if (!i.has_coingecko_key) {
+        addNotice('', '', [
+          { text: 'No CoinGecko API key is set, so data is limited and may be rate-limited. Run ' },
+          { code: 'tailguard init' }, { text: ' to add one.' }]);
+      }
+      if (i.rpc_is_public) {
+        addNotice('', '', [
+          { text: 'Using the free public Solana connection, which often hits limits. Run ' },
+          { code: 'tailguard init' }, { text: ' to add your own, or ' }, { code: 'tailguard doctor' }, { text: ' to diagnose.' }]);
+      }
+    }
+    renderExamples();
+    fromHash();
+  }).catch(function () {});
+  $('#addr').focus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,375 @@
+//! HTTP endpoint so agents can gate a swap on a verdict.
+//!
+//! GET /                -> the web app
+//! GET /info            -> how this server is configured (for the web app)
+//! GET /health          -> {"status":"ok"}
+//! GET /check/{mint}    -> full report as JSON; add ?strict=true to get
+//!                         HTTP 409 when the verdict is not GO.
+//! GET /wallet/{owner}  -> exposure summary for a wallet's SPL holdings.
+//!
+//! /check and /wallet are rate limited per client IP (see `ratelimit`).
+
+use crate::ratelimit::{limit_middleware, LimitState, Limiter, RateConfig};
+use crate::{Tailguard, Verdict};
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    middleware::from_fn_with_state,
+    response::{Html, IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{net::SocketAddr, sync::Arc};
+
+#[derive(Deserialize)]
+struct CheckParams {
+    #[serde(default)]
+    strict: bool,
+}
+
+/// The page, `/info` and `/health` are never limited; `/check` and `/wallet`
+/// (which spend upstream API quota) are, each with its own per-IP budget.
+pub fn router(tg: Arc<Tailguard>, rates: &RateConfig) -> Router<()> {
+    let limit = |per_min: u32| {
+        from_fn_with_state(
+            LimitState {
+                limiter: Limiter::per_minute(per_min).map(Arc::new),
+                trusted_proxy_hops: rates.trusted_proxy_hops,
+            },
+            limit_middleware,
+        )
+    };
+    let checks = Router::new()
+        .route("/check/:mint", get(check))
+        .route_layer(limit(rates.check_per_min));
+    let wallets = Router::new()
+        .route("/wallet/:owner", get(wallet))
+        .route_layer(limit(rates.wallet_per_min));
+    Router::new()
+        .route("/", get(index))
+        .route("/info", get(info))
+        .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
+        .merge(checks)
+        .merge(wallets)
+        .with_state(tg)
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../web/index.html"))
+}
+
+async fn info(State(tg): State<Arc<Tailguard>>) -> Json<crate::Info> {
+    Json(tg.info())
+}
+
+async fn check(
+    State(tg): State<Arc<Tailguard>>,
+    Path(mint): Path<String>,
+    Query(params): Query<CheckParams>,
+) -> Response {
+    match tg.check(&mint).await {
+        Ok(report) => {
+            let status = if params.strict && report.assessment.verdict != Verdict::Go {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::OK
+            };
+            (status, Json(report)).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn wallet(State(tg): State<Arc<Tailguard>>, Path(owner): Path<String>) -> Response {
+    match tg.wallet_exposure(&owner, 10).await {
+        Ok(exposure) => Json(exposure).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Opens `url` in the default browser. Failures are ignored on purpose.
+pub fn open_browser(url: &str) {
+    use std::process::Command;
+    let result = if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "start", "", url]).spawn()
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").arg(url).spawn()
+    } else {
+        Command::new("xdg-open").arg(url).spawn()
+    };
+    let _ = result;
+}
+
+pub async fn serve(
+    tg: Tailguard,
+    addr: &str,
+    open: bool,
+    rates: RateConfig,
+) -> anyhow::Result<()> {
+    let demo = tg.demo;
+    // Demo mode makes no upstream calls, so there is nothing to protect.
+    let rates = if demo {
+        RateConfig {
+            check_per_min: 0,
+            wallet_per_min: 0,
+            ..rates
+        }
+    } else {
+        rates
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        anyhow::anyhow!(
+            "could not start on {addr}: {e}\nIf the port is busy, pick another: tailguard serve --addr 127.0.0.1:8081"
+        )
+    })?;
+    let local = listener.local_addr()?;
+    let host = if local.ip().is_unspecified() {
+        "localhost".to_string()
+    } else {
+        local.ip().to_string()
+    };
+    let url = format!("http://{host}:{}", local.port());
+    println!("Tailguard is running.");
+    if demo {
+        println!("DEMO MODE: showing invented example data, not real tokens.");
+    }
+    println!("  Open this in your browser:  {url}");
+    if rates.check_per_min > 0 {
+        println!(
+            "  Rate limits per visitor: {} checks and {} wallet lookups a minute.",
+            rates.check_per_min, rates.wallet_per_min
+        );
+    }
+    println!("  Press Ctrl+C to stop.");
+    if open {
+        open_browser(&url);
+    }
+    axum::serve(
+        listener,
+        router(Arc::new(tg), &rates).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    fn no_limits() -> RateConfig {
+        RateConfig {
+            check_per_min: 0,
+            wallet_per_min: 0,
+            trusted_proxy_hops: 0,
+        }
+    }
+
+    fn app() -> Router {
+        let tg = Tailguard::new(
+            "http://127.0.0.1:1".into(),
+            None,
+            crate::coingecko::Tier::Public,
+        );
+        router(Arc::new(tg), &no_limits())
+    }
+
+    fn demo_app() -> Router {
+        let tg = Tailguard::new(
+            "http://127.0.0.1:1".into(),
+            None,
+            crate::coingecko::Tier::Public,
+        )
+        .with_demo(true);
+        router(Arc::new(tg), &no_limits())
+    }
+
+    async fn body_string(resp: Response) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn index_serves_the_app() {
+        let resp = app()
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(body_string(resp).await.contains("Tailguard"));
+    }
+
+    #[tokio::test]
+    async fn info_reports_configuration() {
+        let resp = demo_app()
+            .oneshot(Request::get("/info").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert_eq!(v["demo"], true);
+        assert_eq!(v["has_coingecko_key"], false);
+    }
+
+    #[tokio::test]
+    async fn demo_check_needs_no_network() {
+        let uri = format!("/check/{}", crate::demo::RISKY);
+        let resp = demo_app()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert_eq!(v["verdict"], "no_go");
+        assert!(v["headline"].as_str().unwrap().len() > 10);
+        assert!(v["reasons"][0]["help"].as_str().unwrap().len() > 10);
+    }
+
+    #[tokio::test]
+    async fn demo_wallet_needs_no_network() {
+        let uri = format!("/wallet/{}", crate::demo::WALLET);
+        let resp = demo_app()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn health_is_ok() {
+        let resp = app()
+            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn bad_wallet_is_400() {
+        let resp = app()
+            .oneshot(Request::get("/wallet/nope").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn bad_mint_is_400() {
+        let resp = app()
+            .oneshot(Request::get("/check/nope").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    fn limited_app(check: u32, wallet: u32, hops: usize) -> Router {
+        let tg = Tailguard::new(
+            "http://127.0.0.1:1".into(),
+            None,
+            crate::coingecko::Tier::Public,
+        )
+        .with_demo(true);
+        router(
+            Arc::new(tg),
+            &RateConfig {
+                check_per_min: check,
+                wallet_per_min: wallet,
+                trusted_proxy_hops: hops,
+            },
+        )
+    }
+
+    fn request(uri: &str, peer: &str, forwarded: Option<&str>) -> Request<Body> {
+        let mut builder = Request::get(uri);
+        if let Some(f) = forwarded {
+            builder = builder.header("x-forwarded-for", f);
+        }
+        let mut req = builder.body(Body::empty()).unwrap();
+        let addr: SocketAddr = format!("{peer}:5555").parse().unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+        req
+    }
+
+    async fn status(app: &Router, req: Request<Body>) -> StatusCode {
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn check_is_limited_per_ip_with_retry_after() {
+        let app = limited_app(3, 3, 0);
+        let uri = format!("/check/{}", crate::demo::SAFE);
+        for _ in 0..3 {
+            assert_eq!(status(&app, request(&uri, "9.9.9.9", None)).await, StatusCode::OK);
+        }
+        let resp = app
+            .clone()
+            .oneshot(request(&uri, "9.9.9.9", None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp.headers().get("retry-after").is_some());
+        let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("Too many requests"));
+        assert!(v["retry_after_secs"].as_u64().unwrap() >= 1);
+        // A different visitor is unaffected.
+        assert_eq!(status(&app, request(&uri, "8.8.8.8", None)).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn wallet_has_its_own_stricter_budget() {
+        let app = limited_app(50, 1, 0);
+        let wallet = format!("/wallet/{}", crate::demo::WALLET);
+        let check = format!("/check/{}", crate::demo::SAFE);
+        assert_eq!(status(&app, request(&wallet, "9.9.9.9", None)).await, StatusCode::OK);
+        assert_eq!(
+            status(&app, request(&wallet, "9.9.9.9", None)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(status(&app, request(&check, "9.9.9.9", None)).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn page_info_and_health_are_never_limited() {
+        let app = limited_app(1, 1, 0);
+        for path in ["/", "/info", "/health"] {
+            for _ in 0..5 {
+                assert_eq!(status(&app, request(path, "9.9.9.9", None)).await, StatusCode::OK);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn forged_forwarded_for_cannot_dodge_the_limit() {
+        // One trusted proxy (hops = 1) always appends the real client last.
+        let app = limited_app(2, 2, 1);
+        let uri = format!("/check/{}", crate::demo::SAFE);
+        let forged = |n: u8| format!("10.0.0.{n}, 1.2.3.4");
+        assert_eq!(status(&app, request(&uri, "172.16.0.1", Some(&forged(1)))).await, StatusCode::OK);
+        assert_eq!(status(&app, request(&uri, "172.16.0.1", Some(&forged(2)))).await, StatusCode::OK);
+        assert_eq!(
+            status(&app, request(&uri, "172.16.0.1", Some(&forged(3)))).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn without_trusted_proxy_the_header_is_ignored() {
+        let app = limited_app(1, 1, 0);
+        let uri = format!("/check/{}", crate::demo::SAFE);
+        assert_eq!(status(&app, request(&uri, "9.9.9.9", Some("1.1.1.1"))).await, StatusCode::OK);
+        assert_eq!(
+            status(&app, request(&uri, "9.9.9.9", Some("2.2.2.2"))).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+}
