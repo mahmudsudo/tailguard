@@ -12,7 +12,8 @@ RUN apt-get update \
  && useradd --create-home --shell /usr/sbin/nologin tailguard
 COPY --from=build /src/target/release/tailguard /usr/local/bin/tailguard
 USER tailguard
-ENV TAILGUARD_ADDR=0.0.0.0:8080
+# Hosts such as Render set PORT themselves; this is the default for plain Docker.
+ENV PORT=8080
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s CMD ["tailguard", "--version"]
 ENTRYPOINT ["tailguard"]

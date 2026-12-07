@@ -1,0 +1,28 @@
+# Render Blueprint. In the Render dashboard: New > Blueprint, pick this repo.
+# Render asks for the values marked "sync: false" when the service is created.
+services:
+  - type: web
+    name: tailguard
+    runtime: docker
+    plan: free
+    # Closest Render region to Lagos. The region can't be changed later.
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      # Required for full data. Leave blank to run with limited data.
+      - key: COINGECKO_API_KEY
+        sync: false
+      # pro = Analyst plan and above, demo = free Demo key
+      - key: COINGECKO_TIER
+        value: pro
+      # Strongly recommended: a Helius / QuickNode / Alchemy URL. The free
+      # public Solana endpoint is heavily rate-limited.
+      - key: SOLANA_RPC_URL
+        sync: false
+      # Per-visitor limits are keyed on the visitor's IP. Render's proxy count
+      # isn't documented, so keep 0 until you have measured it (see README,
+      # "Deploy on Render"), then set the number it tells you.
+      - key: TAILGUARD_TRUSTED_PROXY_HOPS
+        value: "0"

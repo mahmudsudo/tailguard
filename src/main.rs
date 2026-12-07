@@ -3,7 +3,10 @@ use clap::{Args, Parser, Subcommand};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::Duration;
-use tailguard::{backtest, coingecko::Tier, ratelimit::RateConfig, Report, Tailguard, Verdict};
+use tailguard::{
+    backtest, coingecko::Tier, non_blank, ratelimit::RateConfig, solana::DEFAULT_RPC_URL, Report,
+    Tailguard, Verdict,
+};
 
 #[derive(Parser)]
 #[command(
@@ -22,7 +25,7 @@ struct Common {
     #[arg(
         long,
         env = "SOLANA_RPC_URL",
-        default_value = "https://api.mainnet-beta.solana.com"
+        default_value = DEFAULT_RPC_URL
     )]
     rpc_url: String,
     #[arg(long, env = "COINGECKO_API_KEY", hide_env_values = true)]
@@ -37,9 +40,10 @@ struct Common {
 
 impl Common {
     fn build(&self) -> Tailguard {
+        // Blank values (an empty `KEY=` line, an unfilled dashboard field) mean "not set".
         Tailguard::new(
-            self.rpc_url.clone(),
-            self.coingecko_key.clone(),
+            non_blank(Some(&self.rpc_url)).unwrap_or_else(|| DEFAULT_RPC_URL.to_string()),
+            non_blank(self.coingecko_key.as_deref()),
             Tier::parse(&self.tier),
         )
         .with_cache_ttl(Duration::from_secs(self.cache_ttl_secs))
@@ -50,8 +54,10 @@ impl Common {
 enum Command {
     /// Open the web app (the default when you run `tailguard` with no arguments).
     Serve {
-        #[arg(long, env = "TAILGUARD_ADDR", default_value = "127.0.0.1:8080")]
-        addr: String,
+        /// Where to listen. Defaults to the PORT variable if a host sets one
+        /// (on all interfaces), otherwise 127.0.0.1:8080.
+        #[arg(long, env = "TAILGUARD_ADDR")]
+        addr: Option<String>,
         /// Open the app in your browser
         #[arg(long)]
         open: bool,
@@ -69,6 +75,9 @@ enum Command {
         /// Fly.io and Cloud Run put one in front: check your host's docs, then use 1.
         #[arg(long, env = "TAILGUARD_TRUSTED_PROXY_HOPS", default_value_t = 0)]
         trusted_proxy_hops: usize,
+        /// Temporarily serve /debug/client-ip to work out --trusted-proxy-hops on a new host
+        #[arg(long, env = "TAILGUARD_DEBUG_CLIENT_IP")]
+        debug_client_ip: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -174,13 +183,19 @@ async fn run() -> Result<()> {
             rate_limit,
             wallet_rate_limit,
             trusted_proxy_hops,
+            debug_client_ip,
             common,
         } => {
             let rates = RateConfig {
                 check_per_min: rate_limit,
                 wallet_per_min: wallet_rate_limit,
                 trusted_proxy_hops,
+                debug_client_ip,
             };
+            let addr = tailguard::server::resolve_addr(
+                addr.as_deref(),
+                std::env::var("PORT").ok().as_deref(),
+            );
             tailguard::server::serve(common.build().with_demo(demo), &addr, open, rates).await
         }
         Command::Check { mint, json, common } => {

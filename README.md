@@ -68,6 +68,39 @@ docker compose up
 
 Then open <http://localhost:8080>.
 
+## Deploy on Render
+
+The repo includes a `render.yaml` blueprint for a free Render web service.
+
+1. Push the repo to GitHub (commit `Cargo.lock` too: `git add Cargo.lock`).
+2. In Render: **New > Blueprint**, choose the repo, and fill in
+   `COINGECKO_API_KEY` and `SOLANA_RPC_URL` when asked. Blank values are
+   treated as "not set". Render's disk is wiped on restart, so settings live in
+   these dashboard variables, not in `tailguard init`.
+3. Wait for the first build (a Rust release build; it can take several minutes).
+   Open the `.onrender.com` address Render gives you.
+
+**Free plan behaviour** (per Render's docs): the service sleeps after 15
+minutes without traffic and takes about a minute to wake, and each workspace
+gets 750 free instance hours a month. Open the site yourself shortly before
+showing it to anyone.
+
+**Set the proxy count so per-visitor limits work.** Render puts proxies in front
+of your service, and its docs don't say how many, so until you set the number
+every visitor shares one limit (safe, but one busy visitor can block everyone).
+To measure it:
+
+1. In Render, add the environment variable `TAILGUARD_DEBUG_CLIENT_IP=true` and let it redeploy.
+2. Open `https://<your-service>.onrender.com/debug/client-ip` from your own
+   device. Compare your real public IP (search "what is my IP") with the
+   `resolved_by_hops` list.
+3. Set `TAILGUARD_TRUSTED_PROXY_HOPS` to the **lowest** number whose address is
+   yours. If none match, leave it at `0`.
+4. **Delete `TAILGUARD_DEBUG_CLIENT_IP`** and redeploy.
+
+A number that is too high lets visitors fake their address and dodge the limit,
+so don't guess.
+
 ## Rate limits and public hosting
 
 `/check` and `/wallet` spend your CoinGecko and RPC quota, so they are limited
@@ -149,6 +182,8 @@ labeled mints in the same format to tune the thresholds.
 - Penalty weights and cutoffs are hand-picked, not fitted to real data.
 - The Docker image, release workflow and install script have not been run end
   to end yet. Test them once on a tag before relying on them.
+- The Render blueprint and the Docker build have not been run end to end; the
+  Render proxy count is not documented and has to be measured on your service.
 - Rate limits live in memory in one process: they reset on restart, and
   several server instances would each count separately.
 - Release binaries are unsigned, so Windows and macOS show a security warning

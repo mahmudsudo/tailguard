@@ -8,12 +8,13 @@
 //! GET /wallet/{owner}  -> exposure summary for a wallet's SPL holdings.
 //!
 //! /check and /wallet are rate limited per client IP (see `ratelimit`).
+//! GET /debug/client-ip -> only when enabled: how this host's proxies present client IPs.
 
-use crate::ratelimit::{limit_middleware, LimitState, Limiter, RateConfig};
+use crate::ratelimit::{client_ip, limit_middleware, LimitState, Limiter, RateConfig};
 use crate::{Tailguard, Verdict};
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     middleware::from_fn_with_state,
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -47,13 +48,56 @@ pub fn router(tg: Arc<Tailguard>, rates: &RateConfig) -> Router<()> {
     let wallets = Router::new()
         .route("/wallet/:owner", get(wallet))
         .route_layer(limit(rates.wallet_per_min));
-    Router::new()
+    let mut app = Router::new()
         .route("/", get(index))
         .route("/info", get(info))
         .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
         .merge(checks)
-        .merge(wallets)
-        .with_state(tg)
+        .merge(wallets);
+    if rates.debug_client_ip {
+        app = app.route("/debug/client-ip", get(debug_client_ip));
+    }
+    app.with_state(tg)
+}
+
+/// Where to listen: `TAILGUARD_ADDR` if set, else hosting platforms' `PORT`
+/// (on all interfaces, as they require), else local-only port 8080.
+pub fn resolve_addr(addr: Option<&str>, port: Option<&str>) -> String {
+    if let Some(a) = crate::non_blank(addr) {
+        return a;
+    }
+    match crate::non_blank(port) {
+        Some(p) => format!("0.0.0.0:{p}"),
+        None => "127.0.0.1:8080".to_string(),
+    }
+}
+
+/// Opt-in helper for picking `--trusted-proxy-hops` on a new host. It only
+/// reflects the caller's own request back to them.
+async fn debug_client_ip(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Json<serde_json::Value> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let xff = header("x-forwarded-for");
+    let mut by_hops = serde_json::Map::new();
+    for hops in 0..=4usize {
+        let ip = client_ip(peer.ip(), xff.as_deref(), hops);
+        by_hops.insert(hops.to_string(), json!(ip.to_string()));
+    }
+    Json(json!({
+        "peer": peer.ip().to_string(),
+        "x_forwarded_for": xff,
+        "true_client_ip": header("true-client-ip"),
+        "cf_connecting_ip": header("cf-connecting-ip"),
+        "resolved_by_hops": by_hops,
+        "hint": "Find your public IP (search 'what is my IP'). Set TAILGUARD_TRUSTED_PROXY_HOPS to the lowest number above that shows it. If none match, leave it at 0. Turn this endpoint off afterwards."
+    }))
 }
 
 async fn index() -> Html<&'static str> {
@@ -116,6 +160,7 @@ pub async fn serve(
     open: bool,
     rates: RateConfig,
 ) -> anyhow::Result<()> {
+    let debug_ip = rates.debug_client_ip;
     let demo = tg.demo;
     // Demo mode makes no upstream calls, so there is nothing to protect.
     let rates = if demo {
@@ -150,6 +195,9 @@ pub async fn serve(
             rates.check_per_min, rates.wallet_per_min
         );
     }
+    if debug_ip {
+        println!("  WARNING: /debug/client-ip is on. Turn it off once you have your hop count.");
+    }
     println!("  Press Ctrl+C to stop.");
     if open {
         open_browser(&url);
@@ -173,6 +221,7 @@ mod tests {
             check_per_min: 0,
             wallet_per_min: 0,
             trusted_proxy_hops: 0,
+            debug_client_ip: false,
         }
     }
 
@@ -285,6 +334,7 @@ mod tests {
                 check_per_min: check,
                 wallet_per_min: wallet,
                 trusted_proxy_hops: hops,
+                debug_client_ip: false,
             },
         )
     }
@@ -371,5 +421,59 @@ mod tests {
             status(&app, request(&uri, "9.9.9.9", Some("2.2.2.2"))).await,
             StatusCode::TOO_MANY_REQUESTS
         );
+    }
+
+    fn debug_app() -> Router {
+        let tg = Tailguard::new(
+            "http://127.0.0.1:1".into(),
+            None,
+            crate::coingecko::Tier::Public,
+        )
+        .with_demo(true);
+        router(
+            Arc::new(tg),
+            &RateConfig {
+                debug_client_ip: true,
+                ..no_limits()
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn debug_endpoint_is_off_unless_enabled() {
+        let app = limited_app(0, 0, 0);
+        assert_eq!(
+            status(&app, request("/debug/client-ip", "9.9.9.9", None)).await,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn debug_endpoint_shows_what_each_hop_count_resolves_to() {
+        let resp = debug_app()
+            .oneshot(request(
+                "/debug/client-ip",
+                "172.16.0.1",
+                Some("6.6.6.6, 1.2.3.4, 10.9.9.9"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert_eq!(v["peer"], "172.16.0.1");
+        assert_eq!(v["resolved_by_hops"]["0"], "172.16.0.1");
+        assert_eq!(v["resolved_by_hops"]["1"], "10.9.9.9");
+        assert_eq!(v["resolved_by_hops"]["2"], "1.2.3.4");
+        assert_eq!(v["resolved_by_hops"]["3"], "6.6.6.6");
+        assert_eq!(v["resolved_by_hops"]["4"], "172.16.0.1");
+    }
+
+    #[test]
+    fn address_resolution_order() {
+        assert_eq!(resolve_addr(Some("1.2.3.4:9"), Some("10000")), "1.2.3.4:9");
+        assert_eq!(resolve_addr(None, Some("10000")), "0.0.0.0:10000");
+        assert_eq!(resolve_addr(Some(" "), Some(" 10000 ")), "0.0.0.0:10000");
+        assert_eq!(resolve_addr(None, None), "127.0.0.1:8080");
+        assert_eq!(resolve_addr(Some(""), Some("")), "127.0.0.1:8080");
     }
 }

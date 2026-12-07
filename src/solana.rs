@@ -6,6 +6,7 @@ use curve25519_dalek::edwards::CompressedEdwardsY;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+pub const DEFAULT_RPC_URL: &str = "https://api.mainnet-beta.solana.com";
 pub const INCINERATOR: &str = "1nc1nerator11111111111111111111111111111111";
 pub const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 pub const TOKEN_2022_PROGRAM: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";

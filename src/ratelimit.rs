@@ -41,6 +41,9 @@ pub struct RateConfig {
     pub wallet_per_min: u32,
     /// How many trusted proxies sit in front of this server (0 = none).
     pub trusted_proxy_hops: usize,
+    /// Serve `/debug/client-ip`, which shows what each proxy-hop setting would
+    /// resolve to. Meant for finding the right hop count on a new host.
+    pub debug_client_ip: bool,
 }
 
 impl Default for RateConfig {
@@ -49,6 +52,7 @@ impl Default for RateConfig {
             check_per_min: 30,
             wallet_per_min: 6,
             trusted_proxy_hops: 0,
+            debug_client_ip: false,
         }
     }
 }

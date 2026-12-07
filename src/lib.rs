@@ -65,6 +65,15 @@ impl fmt::Display for Report {
     }
 }
 
+/// Treats a missing, empty or whitespace-only setting as unset, and trims the
+/// rest. A blank `KEY=` line in a `.env` file or hosting dashboard is common.
+pub fn non_blank(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 /// Cheap syntactic check for a base58 Solana address.
 pub fn is_valid_address(s: &str) -> bool {
     (32..=44).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric())
@@ -184,5 +193,22 @@ impl Tailguard {
 
         let assessment = scoring::evaluate(&s);
         Ok(Report::new(mint, assessment, s))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::non_blank;
+
+    #[test]
+    fn blank_settings_count_as_unset() {
+        assert_eq!(non_blank(None), None);
+        assert_eq!(non_blank(Some("")), None);
+        assert_eq!(non_blank(Some("   \n")), None);
+    }
+
+    #[test]
+    fn real_values_are_trimmed() {
+        assert_eq!(non_blank(Some("  abc123\n")).as_deref(), Some("abc123"));
     }
 }
