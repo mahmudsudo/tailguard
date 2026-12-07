@@ -77,6 +77,24 @@
   .go .meter { color: var(--go); } .caution .meter { color: var(--caution); } .no_go .meter { color: var(--nogo); }
   .mint { font-size: 13px; color: var(--muted); word-break: break-all; }
 
+  .warnbox { margin-top: 16px; background: var(--caution-bg); border: 1px solid var(--line); border-left: 4px solid var(--caution); border-radius: 10px; padding: 12px 14px; font-size: 14px; }
+  .warnbox ul { margin: 8px 0 0; padding-left: 20px; }
+  .warnbox details { margin-top: 2px; color: var(--muted); }
+  .warnbox summary { cursor: pointer; font-size: 13px; }
+  .warnbox pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .opts { margin-top: 10px; font-size: 14px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .opts input[type=text] { flex: 0 0 auto; width: 150px; padding: 8px 10px; }
+  .tradebox { margin-top: 16px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--go); border-radius: 10px; padding: 12px 14px; font-size: 14px; }
+  .tradebox.noticeable, .tradebox.high { border-left-color: var(--caution); }
+  .tradebox.severe { border-left-color: var(--nogo); }
+  .tradebox p { margin: 0; } .tradebox p + p { margin-top: 6px; color: var(--muted); }
+  .sources { margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .sources summary { cursor: pointer; }
+  .sources ul { margin: 8px 0 0; padding-left: 20px; } .sources li { margin: 6px 0; }
+  .sources .bad { color: var(--nogo); }
+  .alertrow td { background: var(--nogo-bg); }
+  .linkbtn { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; }
   h2 { font-size: 15px; margin: 24px 0 8px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
   .reasons { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .reasons li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
@@ -123,18 +141,24 @@
     <div class="tabs" role="tablist" aria-label="What to check">
       <button role="tab" id="tab-token" aria-selected="true" data-mode="token">Token</button>
       <button role="tab" id="tab-wallet" aria-selected="false" data-mode="wallet">Wallet</button>
+      <button role="tab" id="tab-watch" aria-selected="false" data-mode="watch">Watchlist</button>
     </div>
     <form id="form">
       <label class="sr" for="addr" id="addr-label">Token address</label>
       <input type="text" id="addr" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a token address">
       <button class="go-btn" id="go" type="submit">Check</button>
     </form>
+    <div class="opts" id="opts">
+      <label for="amt">Planned trade size in USD <span>(optional)</span></label>
+      <input type="text" id="amt" inputmode="decimal" autocomplete="off" placeholder="e.g. 500">
+    </div>
     <div class="examples" id="examples"></div>
     <div id="result" role="region" aria-live="polite"></div>
   </section>
 
   <footer>
     Tailguard uses public market and on-chain data and simple rules. It can miss scams and can flag honest projects. It is not financial advice.
+    <span id="credit"></span>
   </footer>
 </main>
 
@@ -179,6 +203,11 @@
     document.querySelectorAll('.tabs button').forEach(function (b) {
       b.setAttribute('aria-selected', b.dataset.mode === m ? 'true' : 'false');
     });
+    var watching = m === 'watch';
+    $('#form').style.display = watching ? 'none' : '';
+    $('#opts').style.display = m === 'token' ? '' : 'none';
+    $('#examples').style.display = watching ? 'none' : '';
+    if (watching) { renderWatch(); return; }
     $('#addr').placeholder = m === 'token' ? 'Paste a token address' : 'Paste a wallet address';
     $('#addr-label').textContent = m === 'token' ? 'Token address' : 'Wallet address';
     renderExamples();
@@ -222,7 +251,7 @@
     r.appendChild(l);
   }
 
-  function showError(msg, ours) {
+  function showError(msg, ours, title) {
     var r = $('#result');
     r.textContent = '';
     var friendly = msg;
@@ -234,7 +263,7 @@
       friendly = 'The data provider is busy (rate limit). Wait a moment and try again, or add your own keys with "tailguard init".';
     }
     var e = el('div', 'error');
-    e.appendChild(el('strong', '', ours ? 'Slow down a little. ' : 'Could not check that. '));
+    e.appendChild(el('strong', '', title || (ours ? 'Slow down a little. ' : 'Could not check that. ')));
     e.appendChild(document.createTextNode(friendly));
     r.appendChild(e);
   }
@@ -267,6 +296,58 @@
     v.appendChild(el('div', 'mint', d.mint));
     r.appendChild(v);
 
+    var acts = el('div', 'actions');
+    var wbtn = el('button', 'chip', isWatched(d.mint) ? '★ On your watchlist' : '☆ Watch this token');
+    wbtn.type = 'button';
+    wbtn.addEventListener('click', function () {
+      if (isWatched(d.mint)) { removeWatch(d.mint); wbtn.textContent = '☆ Watch this token'; }
+      else { addWatch(d); wbtn.textContent = '★ On your watchlist'; }
+    });
+    var sbtn = el('button', 'chip', 'Copy share link');
+    sbtn.type = 'button';
+    sbtn.addEventListener('click', function () {
+      var link = location.origin + '/share/' + d.mint;
+      var done = function () { sbtn.textContent = 'Link copied'; };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, function () { window.prompt('Copy this link:', link); });
+      else window.prompt('Copy this link:', link);
+    });
+    var dbtn = el('button', 'chip', 'Download card (PNG)');
+    dbtn.type = 'button';
+    dbtn.addEventListener('click', function () { downloadCard(d.mint, dbtn); });
+    acts.appendChild(wbtn); acts.appendChild(sbtn); acts.appendChild(dbtn);
+    r.appendChild(acts);
+
+    if (d.warnings && d.warnings.length) {
+      var wb = el('div', 'warnbox');
+      wb.appendChild(el('strong', '', "Some data couldn't be loaded, so this score may be less reliable."));
+      var wl = el('ul');
+      d.warnings.forEach(function (w) {
+        var li = el('li');
+        li.appendChild(document.createTextNode(w.message));
+        if (w.detail) {
+          var det = el('details');
+          det.appendChild(el('summary', '', 'Technical detail'));
+          det.appendChild(el('pre', '', w.detail));
+          li.appendChild(det);
+        }
+        wl.appendChild(li);
+      });
+      wb.appendChild(wl);
+      r.appendChild(wb);
+    }
+
+    if (d.trade || d.exit_guide) {
+      var tb0 = el('div', 'tradebox' + (d.trade ? ' ' + d.trade.level : ''));
+      if (d.trade) tb0.appendChild(el('p', '', d.trade.summary));
+      if (d.exit_guide) {
+        tb0.appendChild(el('p', '', 'Rough depth: selling about ' + fmtUsd(d.exit_guide.max_trade_usd_1pct) +
+          ' moves the price about 1%, and about ' + fmtUsd(d.exit_guide.max_trade_usd_3pct) + ' about 3%.' +
+          (d.trade ? '' : ' Enter a trade size above to see your own number.')));
+      }
+      tb0.appendChild(el('p', '', 'An estimate for the deepest pool, before fees. Real prices depend on the route.'));
+      r.appendChild(tb0);
+    }
+
     r.appendChild(el('h2', '', 'Why'));
     if (!d.reasons.length) {
       r.appendChild(el('div', 'clean', 'We found nothing to flag.'));
@@ -292,8 +373,16 @@
     row(tb, 'Money in trading pools', fmtUsd(s.pool_liquidity_usd));
     row(tb, 'Trading pools found', s.pool_count === null ? null : String(s.pool_count));
     row(tb, 'Places it trades', s.venues === null ? null : String(s.venues));
-    row(tb, 'Age', fmtAge(s.age_days));
+    var ageText = fmtAge(s.age_days);
+    row(tb, 'Age', ageText && s.age_is_lower_bound ? 'at least ' + ageText : ageText);
     row(tb, 'Price change (24h)', fmtPct(s.change_24h_pct, true));
+    row(tb, 'Price change (1h)', fmtPct(s.price_change_1h_pct, true));
+    row(tb, 'Trades that were sells (24h)', s.sell_ratio_24h === null || s.sell_ratio_24h === undefined ? null :
+      Math.round(s.sell_ratio_24h * 100) + '% of ' + Number(s.trades_24h || 0).toLocaleString() + ' trades');
+    if (s.liquidity_change_pct !== null && s.liquidity_change_pct !== undefined) {
+      var m = s.liquidity_change_mins || 0;
+      row(tb, 'Pool money vs our earlier look', fmtPct(s.liquidity_change_pct, true) + (m >= 120 ? ' over ' + Math.round(m / 60) + ' hours' : ' over ' + m + ' min'));
+    }
     row(tb, 'Top 10 wallets own', fmtPct(s.top10_holder_pct));
     row(tb, 'Creator can make more tokens', fmtBool(s.mint_authority_active, 'Yes', 'No'));
     row(tb, 'Creator can freeze accounts', fmtBool(s.freeze_authority_active, 'Yes', 'No'));
@@ -301,6 +390,138 @@
     if (s.excluded_supply_pct !== null && s.excluded_supply_pct !== undefined) {
       r.appendChild(el('p', 'note', fmtPct(s.excluded_supply_pct) + ' of the supply sits in trading pools or burn addresses, which we don’t count as “owned” by anyone.'));
     }
+    if (d.sources && d.sources.length) {
+      var det = el('details', 'sources');
+      det.appendChild(el('summary', '', 'Show the API'));
+      var sl = el('ul');
+      d.sources.forEach(function (src) {
+        var li = el('li', src.ok ? '' : 'bad');
+        li.appendChild(document.createTextNode((src.ok ? '✓ ' : '✗ ') + src.provider + ' · '));
+        li.appendChild(el('code', '', src.endpoint));
+        li.appendChild(document.createTextNode(' → ' + src.provides.join(', ') + (src.ok ? '' : ' (not available this time)')));
+        sl.appendChild(li);
+      });
+      det.appendChild(sl);
+      r.appendChild(det);
+    }
+    if (d.data_by) {
+      var credit = el('p', 'note');
+      var a = el('a', '', d.data_by);
+      a.href = 'https://www.coingecko.com/en/api'; a.target = '_blank'; a.rel = 'noopener';
+      credit.appendChild(a);
+      r.appendChild(credit);
+    }
+  }
+
+  // ---- Watchlist (kept in this browser only) ----
+  var WKEY = 'tailguard.watch';
+  var memWatch = [];
+  function loadWatch() {
+    try { var v = JSON.parse(localStorage.getItem(WKEY) || '[]'); return Array.isArray(v) ? v : memWatch; }
+    catch (e) { return memWatch; }
+  }
+  function saveWatch(list) {
+    memWatch = list;
+    try { localStorage.setItem(WKEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function isWatched(mint) { return loadWatch().some(function (w) { return w.mint === mint; }); }
+  function addWatch(d) {
+    var list = loadWatch();
+    if (list.some(function (w) { return w.mint === d.mint; }) || list.length >= 25) return;
+    list.push({ mint: d.mint, verdict: d.verdict, score: d.score, liq: d.signals.pool_liquidity_usd, at: Date.now() });
+    saveWatch(list);
+  }
+  function removeWatch(mint) { saveWatch(loadWatch().filter(function (w) { return w.mint !== mint; })); }
+  var RANK = { go: 0, caution: 1, no_go: 2 };
+  function diffNote(e, d) {
+    if (RANK[d.verdict] > RANK[e.verdict]) return { bad: true, text: 'Got worse: ' + labelFor(e.verdict) + ' → ' + labelFor(d.verdict) };
+    if (e.score - d.score >= 15) return { bad: true, text: 'Score dropped ' + (e.score - d.score) + ' points' };
+    var l = d.signals.pool_liquidity_usd;
+    if (e.liq > 0 && l !== null && l !== undefined && (l - e.liq) / e.liq <= -0.3) return { bad: true, text: 'Pool money fell ' + Math.round((e.liq - l) / e.liq * 100) + '%' };
+    if (d.score !== e.score) return { bad: false, text: 'Score ' + (d.score > e.score ? '+' : '−') + Math.abs(d.score - e.score) };
+    return { bad: false, text: 'No change' };
+  }
+  function renderWatch(notes) {
+    var r = $('#result');
+    r.textContent = '';
+    notes = notes || {};
+    var list = loadWatch();
+    if (!list.length) {
+      r.appendChild(el('div', 'clean', 'Nothing here yet. Check a token, then press “Watch this token”.'));
+    } else {
+      var bar = el('div', 'actions');
+      var b = el('button', 'chip', 'Re-check all');
+      b.type = 'button';
+      b.addEventListener('click', function () { recheckAll(); });
+      bar.appendChild(b);
+      r.appendChild(bar);
+      r.appendChild(el('h2', '', 'Your watchlist'));
+      var wrap = el('div', 'table-wrap');
+      var t = el('table'); var tb = el('tbody'); t.appendChild(tb); wrap.appendChild(t);
+      list.forEach(function (w) {
+        var n = notes[w.mint];
+        var tr = el('tr', n && n.bad ? 'alertrow' : '');
+        var td1 = el('td'); td1.style.width = 'auto';
+        var a = el('a', 'mintlink', shortMint(w.mint)); a.href = '#token=' + encodeURIComponent(w.mint);
+        td1.appendChild(a); tr.appendChild(td1);
+        var td2 = el('td'); td2.appendChild(el('span', 'pill ' + w.verdict, labelFor(w.verdict) + ' ' + w.score)); tr.appendChild(td2);
+        tr.appendChild(el('td', n && n.bad ? '' : 'unknown', n ? n.text : ''));
+        var td4 = el('td');
+        var x = el('button', 'linkbtn', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Remove from watchlist');
+        x.addEventListener('click', function () { removeWatch(w.mint); renderWatch(notes); });
+        td4.appendChild(x); tr.appendChild(td4);
+        tb.appendChild(tr);
+      });
+      r.appendChild(wrap);
+      if (notes._stop) r.appendChild(el('p', 'note', notes._stop));
+    }
+    r.appendChild(el('p', 'note', 'This list lives in this browser only. For alerts to Discord or Slack, run “tailguard watch run” on your own computer.'));
+  }
+  function recheckAll() {
+    var list = loadWatch(); var i = 0; var notes = {};
+    function finish() { saveWatch(list); renderWatch(notes); }
+    function next() {
+      if (i >= list.length) return finish();
+      var status = el('p', 'note', 'Checking ' + (i + 1) + ' of ' + list.length + '…');
+      var old = document.querySelector('#result .note.progress');
+      if (old) old.remove();
+      status.className += ' progress'; $('#result').appendChild(status);
+      var e = list[i];
+      fetch('/check/' + encodeURIComponent(e.mint)).then(function (resp) {
+        return resp.json().then(function (d) { return { status: resp.status, d: d }; });
+      }).then(function (res) {
+        if (res.status === 429) { notes._stop = 'Slow down: ' + (res.d.error || 'too many requests') + ' Some tokens were not re-checked.'; return finish(); }
+        if (res.d && res.d.error) notes[e.mint] = { bad: false, text: 'Could not check' };
+        else {
+          notes[e.mint] = diffNote(e, res.d);
+          e.verdict = res.d.verdict; e.score = res.d.score; e.liq = res.d.signals.pool_liquidity_usd; e.at = Date.now();
+        }
+        i++; next();
+      }).catch(function () { notes._stop = 'Could not reach the Tailguard server.'; finish(); });
+    }
+    next();
+  }
+
+  function downloadCard(mint, btn) {
+    var fail = function () { btn.textContent = 'Could not make the card'; };
+    fetch('/card/' + encodeURIComponent(mint)).then(function (r) { return r.text(); }).then(function (svg) {
+      var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      var img = new Image();
+      img.onload = function () {
+        var c = document.createElement('canvas'); c.width = 1200; c.height = 630;
+        c.getContext('2d').drawImage(img, 0, 0, 1200, 630);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (blob) {
+          if (!blob) return fail();
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob); a.download = 'tailguard-' + mint.slice(0, 6) + '.png';
+          document.body.appendChild(a); a.click(); a.remove();
+          btn.textContent = 'Card downloaded';
+        }, 'image/png');
+      };
+      img.onerror = fail;
+      img.src = url;
+    }).catch(fail);
   }
 
   function renderWallet(d) {
@@ -353,7 +574,21 @@
     $('#go').disabled = true;
     setLoading();
     var path = (mode === 'token' ? '/check/' : '/wallet/') + encodeURIComponent(value);
-    try { history.replaceState(null, '', '#' + mode + '=' + encodeURIComponent(value)); } catch (e) {}
+    var hash = '#' + mode + '=' + encodeURIComponent(value);
+    if (mode === 'token') {
+      var raw = $('#amt').value.replace(/[$,\s]/g, '');
+      if (raw) {
+        var amt = Number(raw);
+        if (!isFinite(amt) || amt <= 0) {
+          busy = false; $('#go').disabled = false;
+          showError('Enter the trade size as a plain number, like 500.', true, 'Check the trade size. ');
+          return;
+        }
+        path += '?amount=' + encodeURIComponent(raw);
+        hash += '&amount=' + encodeURIComponent(raw);
+      }
+    }
+    try { history.replaceState(null, '', hash); } catch (e) {}
     fetch(path).then(function (resp) {
       return resp.json().then(function (data) { return { ok: resp.ok, status: resp.status, data: data }; });
     }).then(function (res) {
@@ -366,15 +601,16 @@
   }
 
   function fromHash() {
-    var m = /^#(token|wallet)=(.+)$/.exec(location.hash);
+    var m = /^#(token|wallet)=([^&]+)(?:&amount=([^&]+))?$/.exec(location.hash);
     if (!m) return;
     setMode(m[1]);
     $('#addr').value = decodeURIComponent(m[2]);
+    $('#amt').value = m[3] ? decodeURIComponent(m[3]) : '';
     run();
   }
 
   document.querySelectorAll('.tabs button').forEach(function (b) {
-    b.addEventListener('click', function () { setMode(b.dataset.mode); $('#result').textContent = ''; });
+    b.addEventListener('click', function () { $('#result').textContent = ''; setMode(b.dataset.mode); });
   });
   $('#form').addEventListener('submit', function (e) { e.preventDefault(); run(); });
   window.addEventListener('hashchange', fromHash);
@@ -404,6 +640,13 @@
           { text: 'Using the free public Solana connection, which often hits limits. Run ' },
           { code: 'tailguard init' }, { text: ' to add your own, or ' }, { code: 'tailguard doctor' }, { text: ' to diagnose.' }]);
       }
+    }
+    if (!i.demo) {
+      var credit = $('#credit');
+      credit.appendChild(document.createTextNode(' Market and pool data by '));
+      var a = el('a', '', 'CoinGecko API');
+      a.href = 'https://www.coingecko.com/en/api'; a.target = '_blank'; a.rel = 'noopener';
+      credit.appendChild(a); credit.appendChild(document.createTextNode('.'));
     }
     renderExamples();
     fromHash();

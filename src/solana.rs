@@ -76,7 +76,7 @@ async fn rpc(http: &reqwest::Client, url: &str, method: &str, params: Value) -> 
     let resp: Value = send_with_retry(|| http.post(url).json(&body))
         .await
         .with_context(|| format!("rpc {method} request failed"))?
-        .error_for_status()?
+        .error_for_status().map_err(reqwest::Error::without_url)?
         .json()
         .await?;
     if let Some(err) = resp.get("error") {
@@ -199,7 +199,10 @@ pub async fn token_holdings(
         let result = match result {
             Ok(r) => r,
             Err(e) if i == 1 => {
-                eprintln!("warn: token-2022 accounts unavailable: {e:#}");
+                eprintln!(
+                    "warn: token-2022 accounts unavailable: {}",
+                    crate::redact_urls(&format!("{e:#}"))
+                );
                 continue;
             }
             Err(e) => return Err(e),

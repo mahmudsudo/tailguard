@@ -37,7 +37,7 @@ pub async fn send_with_retry(build: impl Fn() -> RequestBuilder) -> Result<Respo
             Err(e) if attempt + 1 < MAX_ATTEMPTS && (e.is_timeout() || e.is_connect()) => {
                 tokio::time::sleep(backoff_delay(attempt, None)).await;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e.without_url().into()),
         }
         attempt += 1;
     }

@@ -116,7 +116,7 @@ impl Tailguard {
         let prices = match self.cg.token_prices(&mints).await {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("warn: prices: {e:#}");
+                eprintln!("warn: prices: {}", crate::redact_urls(&format!("{e:#}")));
                 HashMap::new()
             }
         };
@@ -155,7 +155,11 @@ impl Tailguard {
                     holdings[i].verdict = Some(r.assessment.verdict);
                     holdings[i].score = Some(r.assessment.score);
                 }
-                Err(e) => eprintln!("warn: check {}: {e:#}", holdings[i].mint),
+                Err(e) => eprintln!(
+                    "warn: check {}: {}",
+                    holdings[i].mint,
+                    crate::redact_urls(&format!("{e:#}"))
+                ),
             }
         }
         Ok(summarize(owner, holdings))

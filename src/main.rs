@@ -4,8 +4,8 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::Duration;
 use tailguard::{
-    backtest, coingecko::Tier, non_blank, ratelimit::RateConfig, solana::DEFAULT_RPC_URL, Report,
-    Tailguard, Verdict,
+    backtest, coingecko::Tier, non_blank, ratelimit::RateConfig, solana::DEFAULT_RPC_URL, watch,
+    Report, Tailguard, Verdict,
 };
 
 #[derive(Parser)]
@@ -89,6 +89,9 @@ enum Command {
         /// Print the full report as JSON
         #[arg(long)]
         json: bool,
+        /// Planned trade size in USD, to estimate how much a sale would move the price
+        #[arg(long)]
+        amount: Option<f64>,
         #[command(flatten)]
         common: Common,
     },
@@ -101,6 +104,19 @@ enum Command {
         top: usize,
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Keep a list of tokens and get alerted when one gets worse.
+    Watch {
+        #[command(subcommand)]
+        action: WatchCmd,
+    },
+    /// Run as an MCP server over stdio, so AI agents can call Tailguard as a tool.
+    Mcp {
+        /// Use invented example data (for trying the connection)
+        #[arg(long)]
+        demo: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -121,6 +137,113 @@ enum Command {
         /// JSON file: {"cases": [{"name", "label": "rug"|"safe", "signals": {...}}]}
         path: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum WatchCmd {
+    /// Add a token to the list
+    Add {
+        mint: String,
+        /// A short name to show instead of the address
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Show the list and the last verdict for each token
+    List,
+    /// Remove a token (by address or label)
+    Remove { target: String },
+    /// Re-check every token and report what got worse
+    Run {
+        /// Discord or Slack incoming-webhook address to post alerts to
+        #[arg(long, env = "TAILGUARD_WEBHOOK_URL", hide_env_values = true)]
+        webhook: Option<String>,
+        /// Keep running, re-checking every this many minutes
+        #[arg(long)]
+        every: Option<u64>,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+fn watchlist_path() -> Result<PathBuf> {
+    watch::default_path().context("could not work out where to keep the watchlist (set TAILGUARD_WATCHLIST)")
+}
+
+async fn watch_command(action: WatchCmd) -> Result<()> {
+    let path = watchlist_path()?;
+    let mut list = watch::Watchlist::load(&path)?;
+    match action {
+        WatchCmd::Add { mint, label } => {
+            if list.add(&mint, label)? {
+                list.save(&path)?;
+                println!("Added. {} token(s) on your watchlist.", list.entries.len());
+                println!("Check them with: tailguard watch run");
+            } else {
+                println!("Already on your watchlist.");
+            }
+        }
+        WatchCmd::List => {
+            if list.entries.is_empty() {
+                println!("Your watchlist is empty. Add a token with: tailguard watch add <MINT> --label NAME");
+            }
+            for e in &list.entries {
+                let last = match (e.last_verdict, e.last_score) {
+                    (Some(v), Some(s)) => format!("{v} {s}/100"),
+                    _ => "not checked yet".to_string(),
+                };
+                println!("{:<16} {:<18} {}", e.name(), last, e.mint);
+            }
+        }
+        WatchCmd::Remove { target } => {
+            if list.remove(&target) {
+                list.save(&path)?;
+                println!("Removed.");
+            } else {
+                println!("Nothing on your watchlist matches '{target}'.");
+            }
+        }
+        WatchCmd::Run { webhook, every, common } => {
+            if list.entries.is_empty() {
+                println!("Your watchlist is empty. Add a token with: tailguard watch add <MINT> --label NAME");
+                return Ok(());
+            }
+            let tg = common.build();
+            let webhook = non_blank(webhook.as_deref());
+            loop {
+                let lines = watch::run_once(&tg, &mut list, Duration::from_millis(1200)).await;
+                list.save(&path)?;
+                let mut alerts: Vec<String> = Vec::new();
+                for l in &lines {
+                    match (&l.error, l.verdict, l.score) {
+                        (Some(e), _, _) => println!("{:<16} could not be checked: {e}", l.name),
+                        (None, Some(v), Some(s)) => {
+                            let tag = if l.alerts.is_empty() { "" } else { "  <-- got worse" };
+                            println!("{:<16} {} {s}/100{tag}", l.name, paint(v, &v.to_string()));
+                        }
+                        _ => {}
+                    }
+                    alerts.extend(l.alerts.iter().cloned());
+                }
+                for a in &alerts {
+                    println!("ALERT: {a}");
+                }
+                if let (Some(url), false) = (&webhook, alerts.is_empty()) {
+                    let text = format!("Tailguard alert\n{}", alerts.join("\n"));
+                    if let Err(e) = watch::notify(&tg, url, &text).await {
+                        eprintln!("Could not send the webhook message: {e:#}");
+                    }
+                }
+                match every {
+                    Some(mins) if mins > 0 => {
+                        println!("Next check in {mins} minute(s). Press Ctrl+C to stop.");
+                        tokio::time::sleep(Duration::from_secs(mins * 60)).await;
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn use_color() -> bool {
@@ -151,13 +274,31 @@ fn print_report(r: &Report) {
     for reason in &r.assessment.reasons {
         println!(" -{:>2}  {}", reason.penalty, reason.message);
     }
+    for w in &r.warnings {
+        match &w.detail {
+            Some(d) => println!(" note: {} ({d})", w.message),
+            None => println!(" note: {}", w.message),
+        }
+    }
+    if let Some(t) = &r.trade {
+        println!(" trade: {}", t.summary);
+    }
+    if let Some(g) = &r.exit_guide {
+        println!(
+            " depth: about ${:.0} can be sold for ~1% price impact, ${:.0} for ~3%",
+            g.max_trade_usd_1pct, g.max_trade_usd_3pct
+        );
+    }
+    if let Some(by) = r.data_by {
+        println!(" {by} ({})", tailguard::ATTRIBUTION_URL);
+    }
 }
 
 #[tokio::main]
 async fn main() {
     // Print errors as one readable message, never a stack trace.
     if let Err(e) = run().await {
-        eprintln!("Error: {e:#}");
+        eprintln!("Error: {}", tailguard::redact_urls(&format!("{e:#}")));
         std::process::exit(1);
     }
 }
@@ -198,8 +339,8 @@ async fn run() -> Result<()> {
             );
             tailguard::server::serve(common.build().with_demo(demo), &addr, open, rates).await
         }
-        Command::Check { mint, json, common } => {
-            let report = common.build().check(&mint).await?;
+        Command::Check { mint, json, amount, common } => {
+            let report = common.build().check_with_trade(&mint, amount).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -224,6 +365,10 @@ async fn run() -> Result<()> {
                 print!("{exposure}");
             }
             Ok(())
+        }
+        Command::Watch { action } => watch_command(action).await,
+        Command::Mcp { demo, common } => {
+            tailguard::mcp::serve_stdio(&common.build().with_demo(demo)).await
         }
         Command::Init { force } => tailguard::init::run(force),
         Command::Doctor { common } => {

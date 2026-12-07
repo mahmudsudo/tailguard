@@ -5,7 +5,10 @@
 //! GET /health          -> {"status":"ok"}
 //! GET /check/{mint}    -> full report as JSON; add ?strict=true to get
 //!                         HTTP 409 when the verdict is not GO.
+//!                         Add ?amount=<usd> to price a sale of that size.
 //! GET /wallet/{owner}  -> exposure summary for a wallet's SPL holdings.
+//! GET /card/{mint}     -> shareable 1200x630 SVG summary of the verdict.
+//! GET /share/{mint}    -> link-preview page (title and description) that opens the app.
 //!
 //! /check and /wallet are rate limited per client IP (see `ratelimit`).
 //! GET /debug/client-ip -> only when enabled: how this host's proxies present client IPs.
@@ -14,7 +17,7 @@ use crate::ratelimit::{client_ip, limit_middleware, LimitState, Limiter, RateCon
 use crate::{Tailguard, Verdict};
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     middleware::from_fn_with_state,
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -28,6 +31,8 @@ use std::{net::SocketAddr, sync::Arc};
 struct CheckParams {
     #[serde(default)]
     strict: bool,
+    /// Planned trade size in USD.
+    amount: Option<f64>,
 }
 
 /// The page, `/info` and `/health` are never limited; `/check` and `/wallet`
@@ -44,6 +49,8 @@ pub fn router(tg: Arc<Tailguard>, rates: &RateConfig) -> Router<()> {
     };
     let checks = Router::new()
         .route("/check/:mint", get(check))
+        .route("/card/:mint", get(card))
+        .route("/share/:mint", get(share))
         .route_layer(limit(rates.check_per_min));
     let wallets = Router::new()
         .route("/wallet/:owner", get(wallet))
@@ -113,7 +120,7 @@ async fn check(
     Path(mint): Path<String>,
     Query(params): Query<CheckParams>,
 ) -> Response {
-    match tg.check(&mint).await {
+    match tg.check_with_trade(&mint, params.amount).await {
         Ok(report) => {
             let status = if params.strict && report.assessment.verdict != Verdict::Go {
                 StatusCode::CONFLICT
@@ -124,9 +131,67 @@ async fn check(
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("{e:#}") })),
+            Json(json!({ "error": crate::redact_urls(&format!("{e:#}")) })),
         )
             .into_response(),
+    }
+}
+
+fn bad_request(e: anyhow::Error) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        crate::redact_urls(&format!("{e:#}")),
+    )
+        .into_response()
+}
+
+async fn card(State(tg): State<Arc<Tailguard>>, Path(mint): Path<String>) -> Response {
+    match tg.check(&mint).await {
+        Ok(report) => (
+            [
+                (header::CONTENT_TYPE, "image/svg+xml"),
+                (header::CACHE_CONTROL, "public, max-age=60"),
+                // The card is plain shapes and text; allow nothing else if it is opened directly.
+                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'"),
+            ],
+            crate::card::svg(&report),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+/// `https://host` (or `http://` for local hosts) from the Host header, only
+/// when it looks like a plain host name, otherwise empty (relative links).
+fn origin_from(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let plain = !host.is_empty()
+        && host.len() <= 100
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
+    if !plain {
+        return String::new();
+    }
+    let local = host.starts_with("localhost") || host.starts_with("127.") || host.starts_with("0.0.0.0");
+    let forwarded = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .filter(|p| matches!(*p, "http" | "https"));
+    let scheme = forwarded.unwrap_or(if local { "http" } else { "https" });
+    format!("{scheme}://{host}")
+}
+
+async fn share(
+    State(tg): State<Arc<Tailguard>>,
+    Path(mint): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match tg.check(&mint).await {
+        Ok(report) => Html(crate::card::share_page(&report, &origin_from(&headers))).into_response(),
+        Err(e) => bad_request(e),
     }
 }
 
@@ -135,7 +200,7 @@ async fn wallet(State(tg): State<Arc<Tailguard>>, Path(owner): Path<String>) -> 
         Ok(exposure) => Json(exposure).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("{e:#}") })),
+            Json(json!({ "error": crate::redact_urls(&format!("{e:#}")) })),
         )
             .into_response(),
     }
@@ -292,6 +357,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn amount_prices_the_trade_and_rejects_nonsense() {
+        let uri = format!("/check/{}?amount=2000", crate::demo::CAUTION);
+        let resp = demo_app()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert_eq!(v["trade"]["trade_usd"], 2000.0);
+        assert!(v["trade"]["slippage_pct"].as_f64().unwrap() > 3.0);
+        assert!(v["exit_guide"]["max_trade_usd_1pct"].as_f64().unwrap() > 0.0);
+
+        for bad in ["-5", "0", "abc", "NaN"] {
+            let uri = format!("/check/{}?amount={bad}", crate::demo::CAUTION);
+            let resp = demo_app()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "amount={bad}");
+        }
+        // Without an amount there is no trade section.
+        let uri = format!("/check/{}", crate::demo::CAUTION);
+        let resp = demo_app().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert!(v.get("trade").is_none());
+    }
+
+    #[tokio::test]
+    async fn card_is_an_svg_with_a_locked_down_policy() {
+        let uri = format!("/card/{}", crate::demo::SAFE);
+        let resp = demo_app().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-type"], "image/svg+xml");
+        assert!(resp.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
+        assert!(body_string(resp).await.starts_with("<svg"));
+        let bad = demo_app().oneshot(Request::get("/card/nope").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn share_page_builds_absolute_links_from_the_host() {
+        let uri = format!("/share/{}", crate::demo::RISKY);
+        let req = Request::get(&uri).header("host", "tailguard.example").body(Body::empty()).unwrap();
+        let page = body_string(demo_app().oneshot(req).await.unwrap()).await;
+        assert!(page.contains("og:image\" content=\"https://tailguard.example/card/"), "{page}");
+        // A hostile Host header is ignored rather than echoed.
+        let req = Request::get(&uri).header("host", "evil.example\"><script>").body(Body::empty());
+        if let Ok(req) = req {
+            let page = body_string(demo_app().oneshot(req).await.unwrap()).await;
+            assert!(!page.contains("evil.example") && !page.contains("<script>"));
+        }
+        let req = Request::get(&uri).header("host", "localhost:8080").body(Body::empty()).unwrap();
+        let page = body_string(demo_app().oneshot(req).await.unwrap()).await;
+        assert!(page.contains("http://localhost:8080/card/"));
     }
 
     #[tokio::test]

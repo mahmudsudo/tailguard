@@ -26,6 +26,12 @@ fn safe() -> Signals {
         pool_liquidity_usd: Some(12_000_000.0),
         pool_count: Some(15),
         newest_pool_age_hours: Some(500),
+        age_is_lower_bound: false,
+        top_pool_liquidity_usd: Some(4_000_000.0),
+        price_change_1h_pct: Some(-0.4),
+        sell_ratio_24h: Some(0.48),
+        trades_24h: Some(5_200),
+        ..Default::default()
     }
 }
 
@@ -43,6 +49,12 @@ fn caution() -> Signals {
         pool_liquidity_usd: Some(60_000.0),
         pool_count: Some(2),
         newest_pool_age_hours: Some(300),
+        age_is_lower_bound: false,
+        top_pool_liquidity_usd: Some(45_000.0),
+        price_change_1h_pct: Some(2.1),
+        sell_ratio_24h: Some(0.6),
+        trades_24h: Some(180),
+        ..Default::default()
     }
 }
 
@@ -60,6 +72,14 @@ fn risky() -> Signals {
         pool_liquidity_usd: Some(8_000.0),
         pool_count: Some(1),
         newest_pool_age_hours: Some(5),
+        age_is_lower_bound: false,
+        top_pool_liquidity_usd: Some(8_000.0),
+        price_change_1h_pct: Some(-35.0),
+        sell_ratio_24h: Some(0.82),
+        trades_24h: Some(640),
+        liquidity_change_pct: Some(-62.0),
+        liquidity_change_mins: Some(190),
+        ..Default::default()
     }
 }
 

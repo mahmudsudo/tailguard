@@ -59,6 +59,54 @@ tailguard doctor
 
 Addresses in the page's URL are shareable: `http://localhost:8080/#token=<address>`.
 
+## Useful extras
+
+- **Trade-size check.** Type a planned trade size (or use `--amount 500`,
+  `?amount=500`) and Tailguard estimates how far selling that much would move
+  the price, and lowers the score if the pool is too shallow. Every result also
+  shows roughly how much the deepest pool can absorb for 1% and 3% impact.
+  It uses the standard constant-product formula on the deepest pool, before
+  fees, so it is a guide, not a quote.
+- **Trend signals.** Price change over the last hour, the share of trades that
+  were sells, and (after the server has seen a token twice, 5 minutes or more
+  apart) how much pool money has left since the earlier look. A fast liquidity
+  drain is the strongest rug-pull warning Tailguard has. That history is kept
+  in memory and resets when the server restarts.
+- **Watchlist.** In the web app, press "Watch this token" and use the
+  Watchlist tab to re-check everything and see what got worse. That list stays
+  in your browser. For alerts without opening the page, use the terminal:
+
+  ```
+  tailguard watch add <MINT> --label BONK
+  tailguard watch run --every 15 --webhook <Discord or Slack webhook URL>
+  ```
+
+  `watch run` re-checks each token and alerts when the verdict gets worse, the
+  score drops 15 points or more, or pool liquidity falls 30% or more since the
+  last run. The list is a file next to your settings (`TAILGUARD_WATCHLIST` to
+  move it). Treat the webhook address like a password.
+- **Share cards.** "Copy share link" gives a `/share/<mint>` link whose preview
+  shows the verdict and top warning in chat apps; "Download card (PNG)" saves a
+  picture to post. The picture itself is also at `/card/<mint>` (SVG). Many
+  chat apps ignore SVG previews, which is why the PNG download exists.
+- **Show the API.** Every result can list which provider call produced which
+  number and whether it worked this time. Data from CoinGecko carries the
+  "Data by CoinGecko API" credit.
+
+## Use it from an AI agent (MCP)
+
+`tailguard mcp` speaks the Model Context Protocol over stdio and offers two
+tools, `check_token` and `check_wallet`. Example for Claude Desktop or any
+client that takes an `mcpServers` config:
+
+```json
+{ "mcpServers": { "tailguard": { "command": "tailguard", "args": ["mcp"] } } }
+```
+
+Keys come from your environment or the file saved by `tailguard init`. Use
+`tailguard mcp --demo` to test the connection with invented data. An agent
+skill that explains how to use the verdicts is in `skills/tailguard/SKILL.md`.
+
 ## Run it with Docker
 
 ```
@@ -129,6 +177,9 @@ powered by [`rate_rs`](https://github.com/mahmudsudo/rate_rs).
 ```sh
 tailguard check <MINT>            # exit code: 0 GO, 10 CAUTION, 20 NO-GO
 tailguard check <MINT> --json
+tailguard check <MINT> --amount 500    # also price a $500 sale
+tailguard watch run                # re-check your watchlist
+tailguard mcp                      # MCP server for AI agents
 tailguard wallet <WALLET> --top 10
 tailguard serve --addr 127.0.0.1:8080
 tailguard backtest [dataset.json]
@@ -139,6 +190,8 @@ HTTP API (the same server that powers the app):
 ```sh
 curl localhost:8080/check/<MINT>                    # full JSON report
 curl -i 'localhost:8080/check/<MINT>?strict=true'   # HTTP 409 unless GO
+curl 'localhost:8080/check/<MINT>?amount=500'      # price a $500 sale
+curl localhost:8080/card/<MINT> > card.svg          # share card
 curl localhost:8080/wallet/<WALLET>
 curl localhost:8080/info                            # how the server is configured
 ```
@@ -155,7 +208,7 @@ Build from source: `cargo build --release` (the binary is `target/release/tailgu
 | Source | Signal |
 | --- | --- |
 | CoinGecko | market cap, 24h volume, listing age, number of venues, 24h price change |
-| CoinGecko on-chain | DEX pool liquidity, pool count, age of newest/oldest pool |
+| CoinGecko on-chain | DEX pool liquidity, pool count, age of newest/oldest pool, 1h price change, buy/sell counts |
 | Solana RPC | mint authority, freeze authority, top-10 holder concentration |
 
 Holder concentration ignores the burn address and any token account owned by a
@@ -175,8 +228,15 @@ labeled mints in the same format to tune the thresholds.
 
 ## Known gaps
 
-- CoinGecko on-chain endpoint paths and fields were written from documentation
-  and have not been confirmed against a live Analyst key.
+- CoinGecko on-chain endpoint paths and fields (including the new price change
+  and buy/sell counts) were written from documentation and have not been
+  confirmed against a live Analyst key. If a field is missing the signal is
+  simply left out.
+- Trade-size estimates ignore fees and concentrated-liquidity pools. The
+  liquidity trend only knows what this server has seen since it started.
+- The share-card picture is an SVG and most chat apps will not preview it; the
+  link preview is text only. The webhook message format (Discord and Slack
+  style) and the MCP server have only been tested against Tailguard's own tests.
 - Only the 20 largest token accounts are inspected for concentration, and
   centralised exchange wallets still count as concentrated holders.
 - Penalty weights and cutoffs are hand-picked, not fitted to real data.

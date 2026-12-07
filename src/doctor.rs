@@ -44,7 +44,7 @@ pub async fn run(tg: &Tailguard) -> bool {
         Err(e) => {
             ok &= show(
                 Status::Fail,
-                &format!("CoinGecko check failed: {e:#}"),
+                &format!("CoinGecko check failed: {}", crate::redact_urls(&format!("{e:#}"))),
                 Some("If the key was rejected, check COINGECKO_API_KEY and COINGECKO_TIER ('pro' for Analyst and above, 'demo' for the free Demo key). Otherwise check your internet connection."),
             )
         }
@@ -68,7 +68,7 @@ pub async fn run(tg: &Tailguard) -> bool {
         Err(e) => {
             ok &= show(
                 Status::Fail,
-                &format!("On-chain DEX data failed: {e:#}"),
+                &format!("On-chain DEX data failed: {}", crate::redact_urls(&format!("{e:#}"))),
                 Some("Check that your CoinGecko plan includes on-chain (DEX) data."),
             )
         }
@@ -87,7 +87,7 @@ pub async fn run(tg: &Tailguard) -> bool {
         Err(e) => {
             ok &= show(
                 Status::Fail,
-                &format!("Solana RPC check failed: {e:#}"),
+                &format!("Solana RPC check failed: {}", crate::redact_urls(&format!("{e:#}"))),
                 Some("Check SOLANA_RPC_URL, or run `tailguard init` to set it."),
             )
         }
@@ -98,7 +98,7 @@ pub async fn run(tg: &Tailguard) -> bool {
         Err(e) => {
             ok &= show(
                 Status::Fail,
-                &format!("Holder lookup failed: {e:#}"),
+                &format!("Holder lookup failed: {}", crate::redact_urls(&format!("{e:#}"))),
                 Some("Usually a rate limit on the public RPC. A dedicated RPC URL fixes it."),
             )
         }
