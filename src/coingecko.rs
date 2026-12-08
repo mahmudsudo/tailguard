@@ -25,6 +25,7 @@ impl Tier {
 
 #[derive(Debug, Clone)]
 pub struct MarketSignals {
+    pub symbol: Option<String>,
     pub market_cap_usd: Option<f64>,
     pub volume_24h_usd: Option<f64>,
     pub age_days: Option<i64>,
@@ -121,6 +122,7 @@ impl Client {
             .len();
 
         Ok(Some(MarketSignals {
+            symbol: coin.symbol.filter(|x| !x.trim().is_empty()),
             market_cap_usd: md.market_cap.and_then(|m| m.get("usd").copied()),
             volume_24h_usd: md.total_volume.and_then(|m| m.get("usd").copied()),
             age_days,
@@ -279,6 +281,7 @@ pub fn parse_pools(body: &str, now: DateTime<Utc>, mint: &str) -> Result<PoolSig
 
 #[derive(Debug, Deserialize)]
 struct CoinResponse {
+    symbol: Option<String>,
     genesis_date: Option<String>,
     market_data: Option<MarketData>,
     tickers: Option<Vec<Ticker>>,

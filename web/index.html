@@ -293,7 +293,7 @@
     var meter = el('div', 'meter'); meter.setAttribute('role', 'img'); meter.setAttribute('aria-label', 'Score ' + d.score + ' out of 100');
     var bar = el('i'); bar.style.width = Math.max(2, d.score) + '%'; meter.appendChild(bar);
     v.appendChild(meter);
-    v.appendChild(el('div', 'mint', d.mint));
+    v.appendChild(el('div', 'mint', (d.symbol ? d.symbol.toUpperCase() + ' · ' : '') + d.mint));
     r.appendChild(v);
 
     var acts = el('div', 'actions');

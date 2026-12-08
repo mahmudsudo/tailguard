@@ -136,6 +136,18 @@ enum Command {
     Backtest {
         /// JSON file: {"cases": [{"name", "label": "rug"|"safe", "signals": {...}}]}
         path: Option<PathBuf>,
+        /// Fetch live data for the hand-labeled mints in this file (try data/labels.json),
+        /// save a dataset, then score it. Needs your CoinGecko key and RPC.
+        #[arg(long, value_name = "LABELS_FILE")]
+        collect: Option<PathBuf>,
+        /// Where --collect saves the dataset
+        #[arg(long, default_value = "backtest_dataset.json")]
+        out: PathBuf,
+        /// Print the results as Markdown tables for pasting into a README
+        #[arg(long)]
+        markdown: bool,
+        #[command(flatten)]
+        common: Common,
     },
 }
 
@@ -377,17 +389,38 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Backtest { path } => {
-            let raw = match path {
-                Some(p) => std::fs::read_to_string(&p)
-                    .with_context(|| format!("cannot read {}", p.display()))?,
-                None => backtest::SAMPLE.to_string(),
+        Command::Backtest { path, collect, out, markdown, common } => {
+            let ds = if let Some(labels_path) = collect {
+                let raw = std::fs::read_to_string(&labels_path)
+                    .with_context(|| format!("cannot read {}", labels_path.display()))?;
+                let labels = backtest::parse_labels(&raw)?;
+                println!("Collecting {} labeled tokens (about {} seconds)...", labels.labels.len(), labels.labels.len() * 2);
+                let (ds, skipped) = backtest::collect(&common.build(), &labels, Duration::from_millis(1500)).await;
+                std::fs::write(&out, serde_json::to_string_pretty(&ds)?)
+                    .with_context(|| format!("cannot write {}", out.display()))?;
+                println!("Saved {} cases to {}.", ds.cases.len(), out.display());
+                for sk in &skipped {
+                    println!("Skipped {}: {}", sk.name, sk.reason);
+                }
+                println!();
+                ds
+            } else {
+                let raw = match path {
+                    Some(p) => std::fs::read_to_string(&p)
+                        .with_context(|| format!("cannot read {}", p.display()))?,
+                    None => backtest::SAMPLE.to_string(),
+                };
+                backtest::parse(&raw)?
             };
-            let ds = backtest::parse(&raw)?;
             if let Some(note) = &ds.note {
                 println!("Note: {note}\n");
             }
-            print!("{}", backtest::run(&ds));
+            let summary = backtest::run(&ds);
+            if markdown {
+                print!("{}", summary.markdown(&ds));
+            } else {
+                print!("{summary}");
+            }
             Ok(())
         }
     }

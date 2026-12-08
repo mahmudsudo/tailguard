@@ -29,6 +29,9 @@ pub use scoring::{Assessment, Signals, Verdict};
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub mint: String,
+    /// Ticker from CoinGecko, when the token is listed there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
     /// One plain-language sentence summarising the verdict.
     pub headline: String,
     #[serde(flatten)]
@@ -57,6 +60,7 @@ impl Report {
     pub fn new(mint: &str, assessment: Assessment, signals: Signals) -> Self {
         Self {
             mint: mint.to_string(),
+            symbol: None,
             headline: assessment.verdict.headline().to_string(),
             exit_guide: trade::exit_guide(&signals),
             assessment,
@@ -332,6 +336,7 @@ impl Tailguard {
 
         let mut s = Signals::default();
         let mut warnings: Vec<Warning> = Vec::new();
+        let mut symbol: Option<String> = None;
         let mut failed = |w: Warning| {
             eprintln!(
                 "warn: {}: {}",
@@ -342,6 +347,7 @@ impl Tailguard {
         };
         match market {
             Ok(Some(m)) => {
+                symbol = m.symbol.clone();
                 s.market_cap_usd = m.market_cap_usd;
                 s.volume_24h_usd = m.volume_24h_usd;
                 s.age_days = m.age_days;
@@ -401,6 +407,7 @@ impl Tailguard {
         report.sources = sources(&warnings.iter().map(|w| w.source).collect::<Vec<_>>());
         report.warnings = warnings;
         report.data_by = Some(ATTRIBUTION);
+        report.symbol = symbol;
         Ok(report)
     }
 }
